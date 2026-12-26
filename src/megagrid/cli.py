@@ -7,7 +7,14 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from megagrid.physics import REGIONS, DispatchResult, FrequencyTrace, LCOESweep, run_dispatch
+from megagrid.physics import (
+    REGIONS,
+    DispatchResult,
+    FrequencyTrace,
+    LCOESweep,
+    lcoe_sweep,
+    run_dispatch,
+)
 from megagrid.presets import PRESETS, preset_scenario
 from megagrid.renderer import (
     render_animation_gif,
@@ -63,7 +70,10 @@ def format_result(name: str, data: object) -> str:
         for i, h in enumerate(data.storage_hours):
             lines.append(f"{h:>6.0f} h   " + " ".join(f"{v:>6.1f}" for v in data.clean_share[i]))
         for k, v in data.meta.items():
-            lines.append(f"{k:<26}{v:>14.3f}")
+            if k == "target_met":
+                lines.append("95% clean target          " + ("met" if v else "unmet"))
+            elif v is not None:
+                lines.append(f"{k:<26}{v:>14.3f}")
     lines.append("-" * 64)
     return "\n".join(lines)
 
@@ -76,7 +86,8 @@ def result_to_dict(data: object) -> dict:
         return {"metrics": data.metrics}
     if isinstance(data, LCOESweep):
         return {"overbuild": data.overbuild.tolist(), "storage_hours": data.storage_hours.tolist(),
-                "lcoe": data.lcoe.tolist(), "clean_share": data.clean_share.tolist(), "meta": data.meta}
+                "lcoe": data.lcoe.tolist(), "clean_share": data.clean_share.tolist(),
+                "curtailment": data.curtailment.tolist(), "meta": data.meta}
     raise TypeError(type(data))
 
 
@@ -101,6 +112,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--preset", choices=list(PRESETS), default="california-duck")
     p_sim.add_argument("--json", action="store_true", help="Emit JSON instead of a table.")
     _add_overrides(p_sim)
+    sweep = p_sim.add_argument_group("lcoe-cliff sweep only")
+    sweep.add_argument("--overbuild", nargs="+", type=float, help="Clean supply to demand ratios.")
+    sweep.add_argument("--storage-hours", nargs="+", type=float, help="Durations, 0 disables storage.")
+    sweep.add_argument("--firm-clean-gw", type=float, help="Must-run clean output [GW].")
+    sweep.add_argument("--wind-to-solar", type=float, help="Wind to solar capacity ratio.")
 
     p_sheet = sub.add_parser("sheet", help="Render the 3x2 proof sheet covering all 6 presets.")
     p_sheet.add_argument("--out", default="docs/proof-sheet.png")
@@ -122,7 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.command == "list":
         print("presets:")
@@ -148,7 +165,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "simulate":
         ov = _overrides(args)
         preset = PRESETS[args.preset]
-        if preset.view == "dispatch":
+        sweep_keys = ("overbuild", "storage_hours", "firm_clean_gw", "wind_to_solar")
+        sweep = {k: getattr(args, k) for k in sweep_keys if getattr(args, k) is not None}
+        if sweep and preset.view != "lcoe":
+            parser.error("Sweep options require --preset lcoe-cliff")
+        if preset.view == "lcoe" and any(v is not None for v in ov.values()):
+            parser.error("Use --overbuild, --storage-hours, --firm-clean-gw and --wind-to-solar for lcoe-cliff")
+        if preset.view == "lcoe" and sweep:
+            try:
+                data = lcoe_sweep(region_id=preset.lcoe_region, **sweep)
+            except ValueError as exc:
+                parser.error(str(exc))
+        elif preset.view == "dispatch":
             data: object = run_dispatch(preset_scenario(args.preset, **ov))
         else:
             data = simulate_preset(args.preset)

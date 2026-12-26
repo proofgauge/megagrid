@@ -104,8 +104,11 @@ STUDIO_HTML = """<!doctype html>
       html = kpi("NADIR NO BESS", m.nadir_no_battery_hz.toFixed(2) + " Hz") + kpi("NADIR WITH BESS", m.nadir_battery_hz.toFixed(2) + " Hz")
         + kpi("RoCoF AT TRIP", m.rocof_no_battery_hz_s.toFixed(2) + " Hz/s") + kpi("BESS PEAK", (m.battery_peak_gw * 1000).toFixed(0) + " MW");
     } else if (d.view === "lcoe") {
-      html = kpi("LOWEST LCOE", "$" + m.min_lcoe.toFixed(0) + "/MWh") + kpi("95%+ SWEET SPOT", "$" + m.sweet_lcoe.toFixed(0) + "/MWh")
-        + kpi("SWEET OVERBUILD", m.sweet_overbuild.toFixed(1) + "x") + kpi("SWEET STORAGE", m.sweet_hours.toFixed(0) + " h");
+      html = kpi("LOWEST LCOE", "$" + m.min_lcoe.toFixed(0) + "/MWh");
+      html += m.target_met
+        ? kpi("95%+ SWEET SPOT", "$" + m.sweet_lcoe.toFixed(0) + "/MWh")
+          + kpi("SWEET OVERBUILD", m.sweet_overbuild.toFixed(1) + "x") + kpi("SWEET STORAGE", m.sweet_hours.toFixed(0) + " h")
+        : kpi("95% CLEAN TARGET", "Not reached") + kpi("HIGHEST CLEAN SHARE", m.max_clean_share.toFixed(1) + "%");
     } else {
       html = kpi("CLEAN SHARE", m.clean_share_pct.toFixed(1) + " %") + kpi("PEAK SHAVED", m.peak_shave_gw.toFixed(2) + " GW")
         + kpi("CURTAILMENT", m.curtailment_pct.toFixed(1) + " %") + kpi("CO2 AVOIDED", m.co2_avoided_t_per_day.toFixed(0) + " t/day")

@@ -51,7 +51,34 @@ $$P_{\text{BESS}} = \operatorname{clip}\!\left(-2 H_{\text{virt}} P_{\text{rated
 ### 5. LCOE & storage-hours trade-off
 $$\text{LCOE} = \frac{C^{\text{ann}}_{\text{solar+wind}} + C^{\text{ann}}_{\text{BESS}} + C_{\text{gas capacity}} + C_{\text{fuel}} + C_{\text{firm clean}}}{E_{\text{served}}}$$
 
-with capital recovery factor $\text{CRF} = r(1+r)^n / ((1+r)^n - 1)$. The overbuild ratio is clean energy available divided by demand. Pushing the clean share past ~95 % forces overbuild and long-duration storage, which is the visible cost cliff; the cheapest cell at or above 95 % clean is marked as the sweet spot.
+The capital recovery factor is $r/[1-(1+r)^{-n}]$ and tends to $1/n$ at zero discount.
+The overbuild ratio counts total available clean energy divided by demand. Must-run clean
+generation sets a floor on that ratio. A zero-hour row excludes both storage power and energy
+costs. The cheapest tested cell reaching 95% clean is highlighted only if the target is met.
+
+The cost sweep repeats a synthetic group of days for annualization. The battery ends each
+cycle with exactly its starting energy, so each repetition pays for its own charging losses.
+The hourly solver charges only from clean surplus and discharges only into deficits. It
+bisects the feasible fossil peak, then uses spare energy to reduce fossil generation while
+holding enough for later peaks. The Python `levels` argument limits bisection iterations.
+The standalone dispatch presets still simulate a finite period from a specified initial
+charge and can draw down that inventory.
+
+### Reproduce a storage accounting check
+
+```bash
+megagrid simulate --preset lcoe-cliff --overbuild 0 --firm-clean-gw 0 --storage-hours 0 24 --json
+megagrid simulate --preset lcoe-cliff --overbuild 0.8 1.2 1.6 --wind-to-solar 0 --storage-hours 0 4 12
+```
+
+The first case has no clean supply. Both rows must report 0% clean, `target_met` is false
+and the `sweet_*` values are null. The second case removes wind and retains the default
+must-run clean supply. Each JSON matrix uses storage durations as rows and overbuild
+ratios as columns. The cost unit is USD/MWh. Clean share and curtailment use percentages.
+
+The default illustrative sweep selects 12 h and 1.4× overbuild at about $102.05/MWh
+and 96.1% clean. This is a comparison across a finite set of synthetic scenarios. It omits
+multi-year weather variability, transmission constraints and storage degradation.
 
 ## Quick Start
 

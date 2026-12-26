@@ -476,7 +476,6 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
     lo, hi = float(sw.lcoe.min()), float(sw.lcoe.max())
     f_cell = font(fs(9.5 * s, s), True)
     f_tick = font(fs(8.5 * s, s))
-    si, sj = sw.sweet_spot
     for i in range(rows):
         for j in range(cols):
             v = float(sw.lcoe[i, j])
@@ -491,8 +490,10 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
             draw.text((xa + cw / 2 - tw(draw, share, f_tick) / 2, ya + chh * 0.5 + int(1 * s)), share, fill=tc, font=f_tick)
             if sw.clean_share[i, j] >= 95.0:
                 draw.rectangle((xa + 2, ya + 2, xa + cw - 2, ya + chh - 2), outline=(255, 255, 255), width=1)
-    xa, ya = x0 + sj * cw, y0 + (rows - 1 - si) * chh
-    draw.rectangle((xa, ya, xa + cw, ya + chh), outline=BATT, width=max(2, int(3 * s)))
+    if sw.sweet_spot is not None:
+        si, sj = sw.sweet_spot
+        xa, ya = x0 + sj * cw, y0 + (rows - 1 - si) * chh
+        draw.rectangle((xa, ya, xa + cw, ya + chh), outline=BATT, width=max(2, int(3 * s)))
     for j in range(cols):
         lab = f"{sw.overbuild[j]:.1f}"
         draw.text((x0 + (j + 0.5) * cw - tw(draw, lab, f_tick) / 2, y1 + int(4 * s)), lab, fill=TEXT2, font=f_tick)
@@ -518,12 +519,20 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
     panel(draw, (sx0, hh + pad, sx1, height - pad // 2), s)
     cards = [
         ("LOWEST LCOE (ANY SHARE)", usd(sw.meta["min_lcoe"]) + " /MWh", CYAN),
-        ("95%+ SWEET SPOT", usd(sw.meta["sweet_lcoe"]) + " /MWh", BATT),
-        ("SWEET SPOT SHARE", f"{sw.meta['sweet_share']:.1f} %", BATT),
-        ("SWEET OVERBUILD", f"{sw.meta['sweet_overbuild']:.1f} x", SOLAR),
-        ("SWEET STORAGE", f"{sw.meta['sweet_hours']:.0f} h", CHARGE),
-        ("MAX LCOE (CLIFF)", usd(hi) + " /MWh", FOSSIL),
     ]
+    if sw.sweet_spot is None:
+        cards.extend([
+            ("95% CLEAN TARGET", "Not reached", FOSSIL),
+            ("HIGHEST CLEAN SHARE", f"{sw.meta['max_clean_share']:.1f} %", SOLAR),
+        ])
+    else:
+        cards.extend([
+            ("95%+ SWEET SPOT", usd(sw.meta["sweet_lcoe"]) + " /MWh", BATT),
+            ("SWEET SPOT SHARE", f"{sw.meta['sweet_share']:.1f} %", BATT),
+            ("SWEET OVERBUILD", f"{sw.meta['sweet_overbuild']:.1f} x", SOLAR),
+            ("SWEET STORAGE", f"{sw.meta['sweet_hours']:.0f} h", CHARGE),
+        ])
+    cards.append(("MAX LCOE (CLIFF)", usd(hi) + " /MWh", FOSSIL))
     _cards(draw, cards, sx0, sx1, hh + pad + int(8 * s), height - pad // 2, s)
     return img
 
