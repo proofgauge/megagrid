@@ -152,3 +152,17 @@ Playwright is only needed for this test.
 ```sh
 node tests/check-studio.cjs "$STUDIO_URL"
 ```
+
+## GIF timing and export
+
+Use `demo --fps 24` for a 24 fps timeline. The default is 10 fps. Accepted rates
+are integers from 1 to 100. GIF stores time in 10 ms units. Rounding each frame
+boundary keeps the cumulative error within 5 ms. For example, six frames at
+24 fps take 250 ms. Identical frames may merge. Some viewers impose a longer
+minimum delay, especially above 50 fps.
+
+The encoder writes a temporary GIF alongside the destination, then replaces
+the target once encoding succeeds. Use a regular file, allow room for the new
+GIF and avoid concurrent writers. The frames are still held in memory.
+
+Run `python -m pytest -q tests/test_gif_output.py` for the export checks.

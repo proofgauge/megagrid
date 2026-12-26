@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from megagrid import _gif
 from megagrid.physics import (
     DispatchResult,
     FrequencyTrace,
@@ -587,15 +588,13 @@ def render_proof_sheet(out: str | Path, tile_w: int = 800, tile_h: int = 450) ->
 
 
 def _save_gif(frames: list[Image.Image], out: str | Path, fps: int) -> Path:
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     pal = [f.convert("P", palette=Image.Palette.ADAPTIVE, colors=128) for f in frames]
-    pal[0].save(out, save_all=True, append_images=pal[1:], duration=int(1000 / fps), loop=0, optimize=True)
-    return out
+    return _gif.save(out, pal, fps)
 
 
 def render_demo_gif(out: str | Path, width: int = 480, height: int = 270, fps: int = 10,
                     frames_per_preset: int = 12) -> Path:
+    _gif.validate(frames_per_preset * len(PRESETS), fps)
     frames: list[Image.Image] = []
     for pid in PRESETS:
         data = simulate_preset(pid)
@@ -607,8 +606,7 @@ def render_demo_gif(out: str | Path, width: int = 480, height: int = 270, fps: i
 
 def render_animation_gif(preset_id: str, out: str | Path, frames: int = 40, width: int = 960,
                          height: int = 540, fps: int = 10, **overrides: float | None) -> Path:
-    if frames < 1 or fps < 1:
-        raise ValueError("Frame count and frame rate must be positive")
+    _gif.validate(frames, fps)
     data = simulate_preset(preset_id, **overrides)
     preset = PRESETS[preset_id]
     imgs = [_render_result(preset, data, k / max(frames - 1, 1), width, height) for k in range(frames)]
