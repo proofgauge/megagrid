@@ -17,6 +17,7 @@ STUDIO_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <title>megagrid studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; background: #060910; color: #e8eff8; font-family: system-ui, sans-serif; }
@@ -36,6 +37,15 @@ STUDIO_HTML = """<!doctype html>
   .kpi { background: #0c111c; border: 1px solid #22304a; border-radius: 8px; padding: 10px; }
   .kpi div:first-child { font-size: 11px; color: #60708a; font-weight: 600; }
   .kpi div:last-child { font-size: 20px; font-weight: 700; color: #50dcff; margin-top: 4px; }
+
+@media (max-width: 920px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 14px; }
+  main { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  main > *, label, input, select { min-width: 0; }
+  input[type=range] { box-sizing: border-box; margin-inline: 0; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); }
+  .kpi { overflow-wrap: anywhere; }
+}
 </style>
 </head>
 <body>
@@ -43,17 +53,17 @@ STUDIO_HTML = """<!doctype html>
 <main>
   <div class="panel">
     <div class="presets" id="presetBtns"></div>
-    <label>Solar capacity <b id="solarVal"></b></label>
+    <label for="solar">Solar capacity <b id="solarVal"></b></label>
     <input type="range" id="solar" min="0" max="80" step="0.1">
-    <label>Wind capacity <b id="windVal"></b></label>
+    <label for="wind">Wind capacity <b id="windVal"></b></label>
     <input type="range" id="wind" min="0" max="80" step="0.1">
-    <label>Battery power <b id="battVal"></b></label>
+    <label for="batt">Battery power <b id="battVal"></b></label>
     <input type="range" id="batt" min="0" max="30" step="0.1">
-    <label>Battery duration <b id="durVal"></b></label>
+    <label for="dur">Battery duration <b id="durVal"></b></label>
     <input type="range" id="dur" min="0.5" max="24" step="0.5">
-    <label>Round-trip efficiency <b id="rteVal"></b></label>
+    <label for="rte">Round-trip efficiency <b id="rteVal"></b></label>
     <input type="range" id="rte" min="60" max="100" step="1">
-    <label>Timeline cursor <b id="uVal"></b></label>
+    <label for="u">Timeline cursor <b id="uVal"></b></label>
     <input type="range" id="u" min="0" max="100" step="1" value="100">
     <div style="margin-top:12px"><button id="playBtn">Play</button> <button id="resetBtn">Reset preset</button></div>
   </div>
