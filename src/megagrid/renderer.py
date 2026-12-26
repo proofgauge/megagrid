@@ -553,6 +553,10 @@ def render_preset_frame(preset_id: str, u: float | None = None, width: int = 960
                         **overrides: float | None) -> Image.Image:
     preset = PRESETS[preset_id]
     data = simulate_preset(preset_id, **overrides)
+    return _render_result(preset, data, u, width, height)
+
+
+def _render_result(preset: PresetSpec, data, u: float | None, width: int, height: int) -> Image.Image:
     if preset.view == "frequency":
         return render_frequency(preset, data, width, height, u)
     if preset.view == "lcoe":
@@ -594,13 +598,18 @@ def render_demo_gif(out: str | Path, width: int = 480, height: int = 270, fps: i
                     frames_per_preset: int = 12) -> Path:
     frames: list[Image.Image] = []
     for pid in PRESETS:
+        data = simulate_preset(pid)
         for k in range(frames_per_preset):
             u = k / max(frames_per_preset - 1, 1)
-            frames.append(render_preset_frame(pid, u=u, width=width, height=height))
+            frames.append(_render_result(PRESETS[pid], data, u, width, height))
     return _save_gif(frames, out, fps)
 
 
 def render_animation_gif(preset_id: str, out: str | Path, frames: int = 40, width: int = 960,
-                         height: int = 540, fps: int = 10) -> Path:
-    imgs = [render_preset_frame(preset_id, u=k / max(frames - 1, 1), width=width, height=height) for k in range(frames)]
+                         height: int = 540, fps: int = 10, **overrides: float | None) -> Path:
+    if frames < 1 or fps < 1:
+        raise ValueError("Frame count and frame rate must be positive")
+    data = simulate_preset(preset_id, **overrides)
+    preset = PRESETS[preset_id]
+    imgs = [_render_result(preset, data, k / max(frames - 1, 1), width, height) for k in range(frames)]
     return _save_gif(imgs, out, fps)

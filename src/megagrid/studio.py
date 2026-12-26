@@ -164,10 +164,7 @@ def _float(qs: dict[str, list[str]], key: str) -> float | None:
     vals = qs.get(key)
     if not vals or vals[0] == "":
         return None
-    try:
-        return float(vals[0])
-    except ValueError:
-        return None
+    return float(vals[0])
 
 
 def _overrides(qs: dict[str, list[str]]) -> dict[str, float | None]:
@@ -241,6 +238,12 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
             self.wfile.write(raw)
 
         def do_GET(self) -> None:  # noqa: N802
+            try:
+                self._respond()
+            except ValueError as exc:
+                self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
+
+        def _respond(self) -> None:
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             if parsed.path in ("/", "/index.html"):

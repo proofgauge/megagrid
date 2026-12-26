@@ -111,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim = sub.add_parser("simulate", help="Run a preset (or custom fleet) and print telemetry.")
     p_sim.add_argument("--preset", choices=list(PRESETS), default="california-duck")
     p_sim.add_argument("--json", action="store_true", help="Emit JSON instead of a table.")
+    p_sim.add_argument("--series", action="store_true", help="Include dispatch intervals in JSON.")
     _add_overrides(p_sim)
     sweep = p_sim.add_argument_group("lcoe-cliff sweep only")
     sweep.add_argument("--overbuild", nargs="+", type=float, help="Clean supply to demand ratios.")
@@ -140,6 +141,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        return _run(args, parser)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def _run(args, parser) -> int:
+    if (args.command in ("simulate", "render") and PRESETS[args.preset].view != "dispatch"
+            and any(v is not None for v in _overrides(args).values())):
+        parser.error("Fleet overrides require a dispatch preset")
 
     if args.command == "list":
         print("presets:")
@@ -169,8 +180,8 @@ def main(argv: list[str] | None = None) -> int:
         sweep = {k: getattr(args, k) for k in sweep_keys if getattr(args, k) is not None}
         if sweep and preset.view != "lcoe":
             parser.error("Sweep options require --preset lcoe-cliff")
-        if preset.view == "lcoe" and any(v is not None for v in ov.values()):
-            parser.error("Use --overbuild, --storage-hours, --firm-clean-gw and --wind-to-solar for lcoe-cliff")
+        if args.series and (not args.json or preset.view != "dispatch"):
+            parser.error("--series requires --json and a dispatch preset")
         if preset.view == "lcoe" and sweep:
             try:
                 data = lcoe_sweep(region_id=preset.lcoe_region, **sweep)
@@ -181,7 +192,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             data = simulate_preset(args.preset)
         if args.json:
-            print(json.dumps(result_to_dict(data), indent=2))
+            result = result_to_dict(data)
+            if args.series:
+                result["series"] = {
+                    **{k: v.tolist() for k, v in vars(data.profiles).items()},
+                    **{k: getattr(data, k).tolist() for k in (
+                        "charge_gw", "discharge_gw", "soc", "fossil_gw", "curtail_gw",
+                        "unserved_gw", "net_load_gw", "net_after_gw",
+                    )},
+                }
+            print(json.dumps(result, indent=2, allow_nan=False))
         else:
             print(format_result(args.preset, data))
         return 0
@@ -191,10 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         ov = _overrides(args)
         if out.suffix.lower() == ".gif":
-            if any(v is not None for v in ov.values()):
-                print("note: overrides apply to PNG renders; GIF uses the preset defaults")
             render_animation_gif(args.preset, out, frames=args.frames, width=args.width,
-                                 height=args.height, fps=args.fps)
+                                 height=args.height, fps=args.fps, **ov)
         else:
             img = render_preset_frame(args.preset, u=args.progress, width=args.width, height=args.height, **ov)
             img.save(out, format="PNG")

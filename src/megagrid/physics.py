@@ -37,6 +37,15 @@ class BatterySpec:
     soc_max: float = 0.95
     soc_init: float = 0.50
 
+    def __post_init__(self) -> None:
+        if not (0 <= self.power_gw < math.inf and 0 <= self.duration_h < math.inf
+                and math.isfinite(self.energy_gwh)):
+            raise ValueError("Battery power and duration must be finite and nonnegative")
+        if not 0 < self.round_trip_eff <= 1:
+            raise ValueError("Round-trip efficiency must be in (0, 1]")
+        if not (0 <= self.soc_min < self.soc_max <= 1 and self.soc_min <= self.soc_init <= self.soc_max):
+            raise ValueError("Initial state of charge must be within the usable battery window")
+
     @property
     def energy_gwh(self) -> float:
         return self.power_gw * self.duration_h
@@ -170,6 +179,18 @@ class GridScenario:
     daily_cycles: bool = False  # optimise each day separately (daily arbitrage)
     steps_per_day: int = field(init=False, default=0)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.days, int) or self.days < 1 or not 0 < self.dt_h <= 24:
+            raise ValueError("Use positive whole days and a positive time step up to 24 hours")
+        steps = 24 / self.dt_h
+        if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=1e-12):
+            raise ValueError("The time step must divide 24 hours")
+        if not all(0 <= v < math.inf for v in (
+            self.peak_demand_gw, self.solar_gw, self.wind_gw, self.firm_clean_gw
+        )):
+            raise ValueError("Demand and capacities must be finite and nonnegative")
+        object.__setattr__(self, "steps_per_day", round(steps))
+
 
 # --------------------------------------------------------------------------- #
 # Profiles
@@ -193,13 +214,21 @@ def _smooth_noise(rng: np.random.Generator, n: int, corr_steps: float) -> np.nda
 
 def clear_sky_solar(hours: np.ndarray, peak_hour: float, day_length_h: float) -> np.ndarray:
     """Clear-sky PV output shape: sin of the solar elevation, clipped at night."""
-    ha = (hours - peak_hour) / day_length_h  # fraction of day length from solar noon
-    elev = np.cos(np.pi * ha)
-    return np.clip(elev, 0.0, None) ** 1.15
+    if not 0 < day_length_h <= 24 or not math.isfinite(peak_hour):
+        raise ValueError("Use a finite solar noon and a day length in (0, 24]")
+    # Distance to the nearest solar noon on a 24 h clock. Restrict the
+    # cosine to one daylight lobe even during short winter days.
+    offset = (np.asarray(hours, dtype=float) - peak_hour + 12) % 24 - 12
+    daylight = np.abs(offset) < day_length_h / 2
+    phase = np.where(daylight, offset, 0) / day_length_h
+    return np.where(daylight, np.cos(np.pi * phase), 0.0) ** 1.15
 
 
 def wind_power_curve(v: np.ndarray, cut_in: float = 3.0, rated: float = 12.0, cut_out: float = 25.0) -> np.ndarray:
     """Normalized turbine power curve: cubic ramp between cut-in and rated."""
+    if not 0 <= cut_in < rated < cut_out < math.inf:
+        raise ValueError("Use ordered finite wind cut-in, rated and cut-out speeds")
+    v = np.asarray(v, dtype=float)
     cf = np.zeros_like(v)
     ramp = (v >= cut_in) & (v < rated)
     cf[ramp] = ((v[ramp] - cut_in) / (rated - cut_in)) ** 3
@@ -220,7 +249,7 @@ class Profiles:
 
 def build_profiles(sc: GridScenario) -> Profiles:
     region = REGIONS[sc.region_id]
-    n = int(round(sc.days * 24 / sc.dt_h))
+    n = sc.days * sc.steps_per_day
     t = np.arange(n) * sc.dt_h
     hours = np.mod(t, 24.0)
     rng = np.random.default_rng(sc.seed)
@@ -365,8 +394,8 @@ def optimize_dispatch(
     surplus = np.clip(-nl, 0.0, None)
     d_max_e = pmax * dt / eta  # stored energy removed by full-power discharge
     c_max_e = pmax * dt * eta  # stored energy added by full-power charge
-    k_dn = int(math.ceil(d_max_e / step)) + 1
-    k_up = int(math.ceil(c_max_e / step)) + 1
+    k_dn = min(levels - 1, int(math.ceil(d_max_e / step)) + 1)
+    k_up = min(levels - 1, int(math.ceil(c_max_e / step)) + 1)
 
     # J[j]: optimal cost-to-go from energy grid[j]; terminal cost 0 (finite horizon)
     J_u = np.zeros(levels)
@@ -531,11 +560,15 @@ def optimize_dispatch(
 
 
 def _max_ramp(x: np.ndarray, dt: float) -> float:
-    """Largest upward change over any 3-hour window (GW)."""
+    """Maximum upward rate over three hours, in GW per hour."""
     if len(x) < 2:
         return 0.0
-    k = min(max(1, int(round(3.0 / dt))), len(x) - 1)
-    return float(np.max(x[k:] - x[:-k]))
+    t = np.arange(len(x)) * dt
+    window = min(3.0, t[-1])
+    # For piecewise-linear data, a maximum has a knot at either endpoint.
+    starts = np.concatenate((t[t <= t[-1] - window], t[t >= window] - window))
+    change = np.interp(starts + window, t, x) - np.interp(starts, t, x)
+    return max(0.0, float(change.max() / window))
 
 
 def run_dispatch(sc: GridScenario) -> DispatchResult:
@@ -547,7 +580,7 @@ def run_dispatch(sc: GridScenario) -> DispatchResult:
     dt = sc.dt_h
     nl = demand - clean
     if sc.daily_cycles and sc.days > 1:
-        spd = int(round(24.0 / dt))
+        spd = sc.steps_per_day
         parts = []
         soc0 = batt.soc_init
         for d in range(sc.days):
@@ -555,7 +588,7 @@ def run_dispatch(sc: GridScenario) -> DispatchResult:
             b_d = replace(batt, soc_init=soc0)
             part = optimize_dispatch(demand[sl], clean[sl], b_d, dt, sc.fossil_allowed)
             parts.append(part)
-            soc0 = float(part[2][-1])
+            soc0 = float(np.clip(part[2][-1], batt.soc_min, batt.soc_max))
         ch, dis, soc, fossil, curt, uns = (np.concatenate([p_[k] for p_ in parts]) for k in range(6))
     else:
         ch, dis, soc, fossil, curt, uns = optimize_dispatch(demand, clean, batt, dt, sc.fossil_allowed)

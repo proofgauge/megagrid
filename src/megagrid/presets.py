@@ -95,13 +95,13 @@ def preset_scenario(
     b = sc.battery
     b = replace(
         b,
-        power_gw=b.power_gw if battery_gw is None else max(0.0, battery_gw),
-        duration_h=b.duration_h if duration_h is None else max(0.25, duration_h),
-        round_trip_eff=b.round_trip_eff if round_trip_eff is None else min(1.0, max(0.5, round_trip_eff)),
+        power_gw=b.power_gw if battery_gw is None else battery_gw,
+        duration_h=b.duration_h if duration_h is None else duration_h,
+        round_trip_eff=b.round_trip_eff if round_trip_eff is None else round_trip_eff,
     )
     return replace(
         sc,
-        solar_gw=sc.solar_gw if solar_gw is None else max(0.0, solar_gw),
-        wind_gw=sc.wind_gw if wind_gw is None else max(0.0, wind_gw),
+        solar_gw=sc.solar_gw if solar_gw is None else solar_gw,
+        wind_gw=sc.wind_gw if wind_gw is None else wind_gw,
         battery=b,
     )

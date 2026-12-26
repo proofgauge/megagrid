@@ -64,6 +64,25 @@ holding enough for later peaks. The Python `levels` argument limits bisection it
 The standalone dispatch presets still simulate a finite period from a specified initial
 charge and can draw down that inventory.
 
+### Audit individual dispatch intervals
+
+```bash
+megagrid simulate --preset california-duck --duration 0 --series --json > baseline.json
+megagrid simulate --preset california-duck --duration 4 --series --json > storage.json
+```
+
+A zero duration or zero battery rating disables storage. Invalid fleet sizes
+and efficiencies are rejected. GIF and PNG renders both use the requested
+fleet. The GIF computes dispatch once and reuses it as the cursor moves.
+
+In the optional `series` object, `t_h` gives interval starts and `soc` gives
+the stored fraction at interval ends. Multiply each power series by
+`scenario.dt_h` before summing to obtain GWh. Check the energy balance above
+for each interval. The `max_ramp_gw_per_h` and `max_ramp_after_gw_per_h`
+metrics give the largest positive change over three hours divided by three,
+with linear interpolation between samples. A 6 GW rise in three hours
+therefore reports 2 GW/h. A falling-only series has zero upward ramp.
+
 ### Reproduce a storage accounting check
 
 ```bash
