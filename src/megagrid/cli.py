@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from megagrid._output import PngOutput, check_output
 from megagrid.physics import (
     REGIONS,
     DispatchResult,
@@ -166,6 +167,7 @@ def _run(args, parser) -> int:
         return 0
 
     if args.command == "demo":
+        check_output(args.out, ".gif")
         print(f"Wrote demo GIF: {render_demo_gif(args.out, args.width, args.height, args.fps)}")
         return 0
 
@@ -208,14 +210,15 @@ def _run(args, parser) -> int:
 
     if args.command == "render":
         out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
         ov = _overrides(args)
         if out.suffix.lower() == ".gif":
+            check_output(out, ".gif")
             render_animation_gif(args.preset, out, frames=args.frames, width=args.width,
                                  height=args.height, fps=args.fps, **ov)
         else:
+            output = PngOutput(out)
             img = render_preset_frame(args.preset, u=args.progress, width=args.width, height=args.height, **ov)
-            img.save(out, format="PNG")
+            output.save(img)
         print(f"Wrote {out}")
         return 0
     return 1

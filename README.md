@@ -153,6 +153,26 @@ Playwright is only needed for this test.
 node tests/check-studio.cjs "$STUDIO_URL"
 ```
 
+## Replacing a PNG
+
+Use `.png` for a still frame or proof sheet and `.gif` for the animated
+demo. With `render`, a `.gif` filename selects an animation. The CLI checks the extension before rendering.
+
+```sh
+megagrid render --out figures/frame.png
+megagrid sheet --out figures/sheet.png
+```
+
+Choose a writable folder with room for a second copy. The exporter checks
+the destination before rendering, writes a temporary PNG alongside it and
+verifies the format, dimensions and PNG structure before replacement. A
+failed or interrupted encode leaves the previous file intact. Choose a
+regular file without symbolic or hard links. Avoid concurrent writers.
+The final file check cannot prevent every race or protect against power loss.
+
+Run `python -m pytest -q tests/test_png_output.py` to check interrupted
+writes, links, output names and the pixels in a successful replacement.
+
 ## GIF timing and export
 
 Use `demo --fps 24` for a 24 fps timeline. The default is 10 fps. Accepted rates

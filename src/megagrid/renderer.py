@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from megagrid import _gif
+from megagrid._output import PngOutput
 from megagrid.physics import (
     DispatchResult,
     FrequencyTrace,
@@ -566,6 +567,7 @@ def _render_result(preset: PresetSpec, data, u: float | None, width: int, height
 
 
 def render_proof_sheet(out: str | Path, tile_w: int = 800, tile_h: int = 450) -> Path:
+    output = PngOutput(out)
     cols, rows = 3, 2
     title_h = int(tile_h * 0.12)
     sheet = Image.new("RGB", (cols * tile_w, title_h + rows * tile_h), BG)
@@ -581,10 +583,7 @@ def render_proof_sheet(out: str | Path, tile_w: int = 800, tile_h: int = 450) ->
         tile = render_preset_frame(pid, width=tile_w, height=tile_h)
         r, c = divmod(k, cols)
         sheet.paste(tile, (c * tile_w, title_h + r * tile_h))
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG", optimize=True)
-    return out
+    return output.save(sheet, optimize=True)
 
 
 def _save_gif(frames: list[Image.Image], out: str | Path, fps: int) -> Path:
