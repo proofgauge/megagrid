@@ -332,5 +332,6 @@ def test_studio_simulate_and_render(studio_url):
 
 
 def test_studio_unknown_path(studio_url):
-    with pytest.raises(urllib.error.HTTPError):
+    with pytest.raises(urllib.error.HTTPError) as failure:
         urllib.request.urlopen(studio_url + "/nope")
+    failure.value.close()

@@ -51,7 +51,53 @@ $$P_{\text{BESS}} = \operatorname{clip}\!\left(-2 H_{\text{virt}} P_{\text{rated
 ### 5. LCOE & storage-hours trade-off
 $$\text{LCOE} = \frac{C^{\text{ann}}_{\text{solar+wind}} + C^{\text{ann}}_{\text{BESS}} + C_{\text{gas capacity}} + C_{\text{fuel}} + C_{\text{firm clean}}}{E_{\text{served}}}$$
 
-with capital recovery factor $\text{CRF} = r(1+r)^n / ((1+r)^n - 1)$. The overbuild ratio is clean energy available divided by demand. Pushing the clean share past ~95 % forces overbuild and long-duration storage, which is the visible cost cliff; the cheapest cell at or above 95 % clean is marked as the sweet spot.
+The capital recovery factor is $r/[1-(1+r)^{-n}]$ and tends to $1/n$ at zero discount.
+The overbuild ratio counts total available clean energy divided by demand. Must-run clean
+generation sets a floor on that ratio. A zero-hour row excludes both storage power and energy
+costs. The cheapest tested cell reaching 95% clean is highlighted only if the target is met.
+
+The cost sweep repeats a synthetic group of days for annualization. The battery ends each
+cycle with exactly its starting energy, so each repetition pays for its own charging losses.
+The hourly solver charges only from clean surplus and discharges only into deficits. It
+bisects the feasible fossil peak, then uses spare energy to reduce fossil generation while
+holding enough for later peaks. The Python `levels` argument limits bisection iterations.
+The standalone dispatch presets still simulate a finite period from a specified initial
+charge and can draw down that inventory.
+
+### Audit individual dispatch intervals
+
+```bash
+megagrid simulate --preset california-duck --duration 0 --series --json > baseline.json
+megagrid simulate --preset california-duck --duration 4 --series --json > storage.json
+```
+
+A zero duration or zero battery rating disables storage. Invalid fleet sizes
+and efficiencies are rejected. GIF and PNG renders both use the requested
+fleet. The GIF computes dispatch once and reuses it as the cursor moves.
+
+In the optional `series` object, `t_h` gives interval starts and `soc` gives
+the stored fraction at interval ends. Multiply each power series by
+`scenario.dt_h` before summing to obtain GWh. Check the energy balance above
+for each interval. The `max_ramp_gw_per_h` and `max_ramp_after_gw_per_h`
+metrics give the largest positive change over three hours divided by three,
+with linear interpolation between samples. A 6 GW rise in three hours
+therefore reports 2 GW/h. A falling-only series has zero upward ramp.
+
+### Reproduce a storage accounting check
+
+```bash
+megagrid simulate --preset lcoe-cliff --overbuild 0 --firm-clean-gw 0 --storage-hours 0 24 --json
+megagrid simulate --preset lcoe-cliff --overbuild 0.8 1.2 1.6 --wind-to-solar 0 --storage-hours 0 4 12
+```
+
+The first case has no clean supply. Both rows must report 0% clean, `target_met` is false
+and the `sweet_*` values are null. The second case removes wind and retains the default
+must-run clean supply. Each JSON matrix uses storage durations as rows and overbuild
+ratios as columns. The cost unit is USD/MWh. Clean share and curtailment use percentages.
+
+The default illustrative sweep selects 12 h and 1.4× overbuild at about $102.05/MWh
+and 96.1% clean. This is a comparison across a finite set of synthetic scenarios. It omits
+multi-year weather variability, transmission constraints and storage degradation.
 
 ## Quick Start
 
@@ -92,3 +138,51 @@ pytest
 ## License
 
 MIT - see [LICENSE](LICENSE).
+
+### Small screens
+
+The Studio adapts its controls and preview to narrow windows. Resizing the page leaves the export dimensions unchanged.
+
+To check the layout locally, start `megagrid studio` on the loopback address.
+With Node.js, Playwright and Chromium installed, run the command below in a
+second terminal. Set `STUDIO_URL` to the local URL printed by Studio.
+The test checks the actual page at eight widths from 320 to 1280 pixels.
+Playwright is only needed for this test.
+
+```sh
+node tests/check-studio.cjs "$STUDIO_URL"
+```
+
+## Replacing a PNG
+
+Use `.png` for a still frame or proof sheet and `.gif` for the animated
+demo. With `render`, a `.gif` filename selects an animation. The CLI checks the extension before rendering.
+
+```sh
+megagrid render --out figures/frame.png
+megagrid sheet --out figures/sheet.png
+```
+
+Choose a writable folder with room for a second copy. The exporter checks
+the destination before rendering, writes a temporary PNG alongside it and
+verifies the format, dimensions and PNG structure before replacement. A
+failed or interrupted encode leaves the previous file intact. Choose a
+regular file without symbolic or hard links. Avoid concurrent writers.
+The final file check cannot prevent every race or protect against power loss.
+
+Run `python -m pytest -q tests/test_png_output.py` to check interrupted
+writes, links, output names and the pixels in a successful replacement.
+
+## GIF timing and export
+
+Use `demo --fps 24` for a 24 fps timeline. The default is 10 fps. Accepted rates
+are integers from 1 to 100. GIF stores time in 10 ms units. Rounding each frame
+boundary keeps the cumulative error within 5 ms. For example, six frames at
+24 fps take 250 ms. Identical frames may merge. Some viewers impose a longer
+minimum delay, especially above 50 fps.
+
+The encoder writes a temporary GIF alongside the destination, then replaces
+the target once encoding succeeds. Use a regular file, allow room for the new
+GIF and avoid concurrent writers. The frames are still held in memory.
+
+Run `python -m pytest -q tests/test_gif_output.py` for the export checks.

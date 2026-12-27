@@ -37,6 +37,15 @@ class BatterySpec:
     soc_max: float = 0.95
     soc_init: float = 0.50
 
+    def __post_init__(self) -> None:
+        if not (0 <= self.power_gw < math.inf and 0 <= self.duration_h < math.inf
+                and math.isfinite(self.energy_gwh)):
+            raise ValueError("Battery power and duration must be finite and nonnegative")
+        if not 0 < self.round_trip_eff <= 1:
+            raise ValueError("Round-trip efficiency must be in (0, 1]")
+        if not (0 <= self.soc_min < self.soc_max <= 1 and self.soc_min <= self.soc_init <= self.soc_max):
+            raise ValueError("Initial state of charge must be within the usable battery window")
+
     @property
     def energy_gwh(self) -> float:
         return self.power_gw * self.duration_h
@@ -170,6 +179,18 @@ class GridScenario:
     daily_cycles: bool = False  # optimise each day separately (daily arbitrage)
     steps_per_day: int = field(init=False, default=0)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.days, int) or self.days < 1 or not 0 < self.dt_h <= 24:
+            raise ValueError("Use positive whole days and a positive time step up to 24 hours")
+        steps = 24 / self.dt_h
+        if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=1e-12):
+            raise ValueError("The time step must divide 24 hours")
+        if not all(0 <= v < math.inf for v in (
+            self.peak_demand_gw, self.solar_gw, self.wind_gw, self.firm_clean_gw
+        )):
+            raise ValueError("Demand and capacities must be finite and nonnegative")
+        object.__setattr__(self, "steps_per_day", round(steps))
+
 
 # --------------------------------------------------------------------------- #
 # Profiles
@@ -193,13 +214,21 @@ def _smooth_noise(rng: np.random.Generator, n: int, corr_steps: float) -> np.nda
 
 def clear_sky_solar(hours: np.ndarray, peak_hour: float, day_length_h: float) -> np.ndarray:
     """Clear-sky PV output shape: sin of the solar elevation, clipped at night."""
-    ha = (hours - peak_hour) / day_length_h  # fraction of day length from solar noon
-    elev = np.cos(np.pi * ha)
-    return np.clip(elev, 0.0, None) ** 1.15
+    if not 0 < day_length_h <= 24 or not math.isfinite(peak_hour):
+        raise ValueError("Use a finite solar noon and a day length in (0, 24]")
+    # Distance to the nearest solar noon on a 24 h clock. Restrict the
+    # cosine to one daylight lobe even during short winter days.
+    offset = (np.asarray(hours, dtype=float) - peak_hour + 12) % 24 - 12
+    daylight = np.abs(offset) < day_length_h / 2
+    phase = np.where(daylight, offset, 0) / day_length_h
+    return np.where(daylight, np.cos(np.pi * phase), 0.0) ** 1.15
 
 
 def wind_power_curve(v: np.ndarray, cut_in: float = 3.0, rated: float = 12.0, cut_out: float = 25.0) -> np.ndarray:
     """Normalized turbine power curve: cubic ramp between cut-in and rated."""
+    if not 0 <= cut_in < rated < cut_out < math.inf:
+        raise ValueError("Use ordered finite wind cut-in, rated and cut-out speeds")
+    v = np.asarray(v, dtype=float)
     cf = np.zeros_like(v)
     ramp = (v >= cut_in) & (v < rated)
     cf[ramp] = ((v[ramp] - cut_in) / (rated - cut_in)) ** 3
@@ -220,7 +249,7 @@ class Profiles:
 
 def build_profiles(sc: GridScenario) -> Profiles:
     region = REGIONS[sc.region_id]
-    n = int(round(sc.days * 24 / sc.dt_h))
+    n = sc.days * sc.steps_per_day
     t = np.arange(n) * sc.dt_h
     hours = np.mod(t, 24.0)
     rng = np.random.default_rng(sc.seed)
@@ -365,8 +394,8 @@ def optimize_dispatch(
     surplus = np.clip(-nl, 0.0, None)
     d_max_e = pmax * dt / eta  # stored energy removed by full-power discharge
     c_max_e = pmax * dt * eta  # stored energy added by full-power charge
-    k_dn = int(math.ceil(d_max_e / step)) + 1
-    k_up = int(math.ceil(c_max_e / step)) + 1
+    k_dn = min(levels - 1, int(math.ceil(d_max_e / step)) + 1)
+    k_up = min(levels - 1, int(math.ceil(c_max_e / step)) + 1)
 
     # J[j]: optimal cost-to-go from energy grid[j]; terminal cost 0 (finite horizon)
     J_u = np.zeros(levels)
@@ -531,11 +560,15 @@ def optimize_dispatch(
 
 
 def _max_ramp(x: np.ndarray, dt: float) -> float:
-    """Largest upward change over any 3-hour window (GW)."""
+    """Maximum upward rate over three hours, in GW per hour."""
     if len(x) < 2:
         return 0.0
-    k = min(max(1, int(round(3.0 / dt))), len(x) - 1)
-    return float(np.max(x[k:] - x[:-k]))
+    t = np.arange(len(x)) * dt
+    window = min(3.0, t[-1])
+    # For piecewise-linear data, a maximum has a knot at either endpoint.
+    starts = np.concatenate((t[t <= t[-1] - window], t[t >= window] - window))
+    change = np.interp(starts + window, t, x) - np.interp(starts, t, x)
+    return max(0.0, float(change.max() / window))
 
 
 def run_dispatch(sc: GridScenario) -> DispatchResult:
@@ -547,7 +580,7 @@ def run_dispatch(sc: GridScenario) -> DispatchResult:
     dt = sc.dt_h
     nl = demand - clean
     if sc.daily_cycles and sc.days > 1:
-        spd = int(round(24.0 / dt))
+        spd = sc.steps_per_day
         parts = []
         soc0 = batt.soc_init
         for d in range(sc.days):
@@ -555,7 +588,7 @@ def run_dispatch(sc: GridScenario) -> DispatchResult:
             b_d = replace(batt, soc_init=soc0)
             part = optimize_dispatch(demand[sl], clean[sl], b_d, dt, sc.fossil_allowed)
             parts.append(part)
-            soc0 = float(part[2][-1])
+            soc0 = float(np.clip(part[2][-1], batt.soc_min, batt.soc_max))
         ch, dis, soc, fossil, curt, uns = (np.concatenate([p_[k] for p_ in parts]) for k in range(6))
     else:
         ch, dis, soc, fossil, curt, uns = optimize_dispatch(demand, clean, batt, dt, sc.fossil_allowed)
@@ -744,7 +777,10 @@ class CostAssumptions:
 
 
 def capital_recovery_factor(r: float, n: float) -> float:
-    return r * (1 + r) ** n / ((1 + r) ** n - 1)
+    """Annualized payment per unit capital, including the zero-rate limit."""
+    if not 0 <= r < math.inf or not 0 < n < math.inf:
+        raise ValueError("Use a finite nonnegative discount rate and positive asset life")
+    return 1.0 / n if r == 0 else r / -math.expm1(-n * math.log1p(r))
 
 
 @dataclass
@@ -754,8 +790,72 @@ class LCOESweep:
     lcoe: np.ndarray  # [len(hours), len(overbuild)]
     clean_share: np.ndarray
     curtailment: np.ndarray
-    sweet_spot: tuple[int, int]
-    meta: dict[str, float]
+    sweet_spot: tuple[int, int] | None
+    meta: dict[str, float | bool | None]
+
+
+def _cyclic_storage(
+    net: np.ndarray, batt: BatterySpec, levels: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Hourly surplus-only storage with equal initial and final energy.
+
+    For a candidate peak, work backwards to find the minimum energy required
+    before each hour. One extra pass covers intervals crossing the boundary.
+    Positive net energy demand over a cycle is infeasible regardless of capacity.
+    """
+    deficit, surplus = np.maximum(net, 0), np.maximum(-net, 0)
+    if batt.energy_gwh == 0:
+        return deficit, surplus, np.zeros(len(net) + 1)
+    eta, power = batt.one_way_eff, batt.max_power_gw
+    floor = batt.soc_min * batt.energy_gwh
+    capacity = (batt.soc_max - batt.soc_min) * batt.energy_gwh
+    incoming = np.minimum(surplus, power) * eta
+    outgoing = np.minimum(deficit, power) / eta
+
+    def reserves(peak: float) -> np.ndarray | None:
+        required = np.maximum(deficit - peak, 0) / eta - incoming
+        if required.sum() > 0:
+            return None
+        # Maximum cumulative draw over any future prefix, including wraparound.
+        cumulative = np.concatenate(([0.0], np.cumsum(np.tile(required, 2))))
+        future_max = np.maximum.accumulate(cumulative[::-1])[::-1]
+        reserve = (future_max - cumulative)[:len(net) + 1]
+        if reserve.max() > capacity:
+            return None
+        return reserve
+
+    low = max(0.0, float(deficit.max()) - power)
+    high = float(deficit.max())
+    for _ in range(levels):
+        mid = (low + high) / 2
+        if mid in (low, high):
+            break
+        if reserves(mid) is None:
+            low = mid
+        else:
+            high = mid
+    reserve = reserves(high)
+    if reserve is None:
+        raise ArithmeticError("No feasible storage schedule")
+
+    def rollout(start: float) -> np.ndarray:
+        stored = np.empty(len(net) + 1)
+        stored[0] = start
+        for i in range(len(net)):
+            # Serve as much demand as possible while preserving the peak limit.
+            stored[i + 1] = min(capacity, max(reserve[i + 1],
+                                              stored[i] + incoming[i] - outgoing[i]))
+        return stored
+
+    # Each update is an offset clipped between two bounds, so the whole cycle
+    # is too. Its fixed point is reached from the upper bound for a net surplus
+    # and from the lower bound for a net deficit.
+    bound = capacity if incoming.sum() >= outgoing.sum() else reserve[0]
+    energy = rollout(rollout(bound)[-1])
+    delta = np.diff(energy)
+    fossil = np.maximum(0, deficit + np.minimum(delta, 0) * eta)
+    curtailed = np.maximum(0, surplus - np.maximum(delta, 0) / eta)
+    return fossil, curtailed, energy + floor
 
 
 def lcoe_sweep(
@@ -772,21 +872,31 @@ def lcoe_sweep(
     """Total system LCOE ($/MWh) over overbuild ratio x storage duration.
 
     Overbuild ratio = annual clean energy available / annual demand, using the
-    simulated capacity factors of the solar + wind mix.
+    simulated capacity factors of the solar + wind mix. Levels sets the maximum
+    number of bisections of the feasible fossil peak for a repeated horizon.
     """
     costs = costs or CostAssumptions()
     if overbuild is None:
         overbuild = np.round(np.arange(0.4, 3.01, 0.2), 2)
-    hours = np.array(storage_hours, dtype=float)
+    hours = np.asarray(storage_hours, dtype=float)
+    overbuild = np.asarray(overbuild, dtype=float)
+    for axis in (hours, overbuild):
+        if axis.ndim != 1 or not axis.size or not np.all(np.isfinite(axis) & (axis >= 0)):
+            raise ValueError("Sweep axes must be nonempty finite nonnegative vectors")
+    if not isinstance(levels, int) or levels < 3:
+        raise ValueError("Use at least three storage levels")
+    if not isinstance(days, int) or days < 1 or not 0 < peak_demand_gw < math.inf:
+        raise ValueError("Use positive days and peak demand")
+    if not 0 <= firm_clean_gw < math.inf or not 0 <= wind_to_solar < math.inf:
+        raise ValueError("Wind ratio and firm clean capacity must be finite and nonnegative")
     base = GridScenario(region_id, days, peak_demand_gw, 1.0, wind_to_solar, firm_clean_gw,
                         BatterySpec(0.0), dt_h=1.0)
     prof = build_profiles(base)
     dt = base.dt_h
     demand_e = float(prof.demand_gw.sum() * dt)
-    solar_cf_e = float(prof.solar_gw.sum() * dt)  # per GW installed
-    wind_cf_e = float(prof.wind_gw.sum() * dt) / wind_to_solar
-    # mix per 1 GW solar: clean energy
-    mix_e = solar_cf_e + wind_to_solar * wind_cf_e
+    # The base profile already includes wind_to_solar, including zero.
+    mix = prof.solar_gw + prof.wind_gw
+    mix_e = float(mix.sum() * dt)
     firm_e = firm_clean_gw * days * 24.0
     crf = capital_recovery_factor(costs.discount_rate, costs.life_years)
     crf_b = capital_recovery_factor(costs.discount_rate, costs.battery_life_years)
@@ -796,28 +906,30 @@ def lcoe_sweep(
     lcoe = np.zeros((len(hours), len(overbuild)))
     share = np.zeros_like(lcoe)
     curt = np.zeros_like(lcoe)
+    # Must-run firm clean output sets a floor on the achievable ratio.
+    overbuild = np.maximum(overbuild, firm_e / demand_e)
     for j, ob in enumerate(overbuild):
         # Overbuild ratio counts all clean energy (firm clean + variable renewables).
         solar_gw = max(0.0, ob * demand_e - firm_e) / mix_e
         wind_gw = wind_to_solar * solar_gw
         for i, h in enumerate(hours):
             # Storage power equals the average load, so it can carry the grid overnight.
-            p_b = float(prof.demand_gw.mean())
+            p_b = float(prof.demand_gw.mean()) if h > 0 else 0.0
             batt = BatterySpec(p_b, float(h))
-            vre = solar_gw * prof.solar_gw + wind_gw * prof.wind_gw / wind_to_solar
-            _, _, _, fossil, curt_a, uns = optimize_dispatch(
-                prof.demand_gw, vre + firm_clean_gw, batt, 1.0, True, levels=levels)
+            vre = solar_gw * mix
+            fossil, curt_a, _ = _cyclic_storage(
+                prof.demand_gw - vre - firm_clean_gw, batt, levels
+            )
             served = float(prof.demand_gw.sum())
             fossil_e = float(fossil.sum())
             clean_avail = float(vre.sum()) + firm_e
             m = {
-                "unserved_gwh": float(uns.sum()),
                 "fossil_gwh": fossil_e,
                 "clean_share_pct": 100.0 * (served - fossil_e) / served,
                 "curtailment_pct": 100.0 * float(curt_a.sum()) / clean_avail if clean_avail > 0 else 0.0,
             }
             fossil_peak = float(fossil.max())
-            served_mwh = (served - m["unserved_gwh"]) * 1000.0 * annual_factor
+            served_mwh = served * 1000.0 * annual_factor
             capex_re = (solar_gw * costs.solar_capex_per_kw + wind_gw * costs.wind_capex_per_kw) * 1e6
             ann_re = capex_re * (crf + costs.fixed_om_frac)
             capex_b = (p_b * h * 1e6 * costs.battery_energy_capex_per_kwh
@@ -833,19 +945,21 @@ def lcoe_sweep(
 
     # sweet spot: cheapest cell among those reaching >= 95% clean share
     ok = share >= 95.0
+    idx = None
     if ok.any():
         masked = np.where(ok, lcoe, np.inf)
-        idx = np.unravel_index(int(np.argmin(masked)), lcoe.shape)
-    else:
-        idx = np.unravel_index(int(np.argmax(share)), lcoe.shape)
+        i, j = np.unravel_index(int(np.argmin(masked)), lcoe.shape)
+        idx = (int(i), int(j))
     meta = {
         "min_lcoe": float(lcoe.min()),
-        "sweet_lcoe": float(lcoe[idx]),
-        "sweet_share": float(share[idx]),
-        "sweet_overbuild": float(overbuild[idx[1]]),
-        "sweet_hours": float(hours[idx[0]]),
+        "max_clean_share": float(share.max()),
+        "target_met": idx is not None,
+        "sweet_lcoe": float(lcoe[idx]) if idx else None,
+        "sweet_share": float(share[idx]) if idx else None,
+        "sweet_overbuild": float(overbuild[idx[1]]) if idx else None,
+        "sweet_hours": float(hours[idx[0]]) if idx else None,
     }
-    return LCOESweep(np.asarray(overbuild), hours, lcoe, share, curt, (int(idx[0]), int(idx[1])), meta)
+    return LCOESweep(overbuild, hours, lcoe, share, curt, idx, meta)
 
 
 def with_battery(sc: GridScenario, **kw: float) -> GridScenario:

@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from megagrid import _gif
+from megagrid._output import PngOutput
 from megagrid.physics import (
     DispatchResult,
     FrequencyTrace,
@@ -476,7 +478,6 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
     lo, hi = float(sw.lcoe.min()), float(sw.lcoe.max())
     f_cell = font(fs(9.5 * s, s), True)
     f_tick = font(fs(8.5 * s, s))
-    si, sj = sw.sweet_spot
     for i in range(rows):
         for j in range(cols):
             v = float(sw.lcoe[i, j])
@@ -491,8 +492,10 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
             draw.text((xa + cw / 2 - tw(draw, share, f_tick) / 2, ya + chh * 0.5 + int(1 * s)), share, fill=tc, font=f_tick)
             if sw.clean_share[i, j] >= 95.0:
                 draw.rectangle((xa + 2, ya + 2, xa + cw - 2, ya + chh - 2), outline=(255, 255, 255), width=1)
-    xa, ya = x0 + sj * cw, y0 + (rows - 1 - si) * chh
-    draw.rectangle((xa, ya, xa + cw, ya + chh), outline=BATT, width=max(2, int(3 * s)))
+    if sw.sweet_spot is not None:
+        si, sj = sw.sweet_spot
+        xa, ya = x0 + sj * cw, y0 + (rows - 1 - si) * chh
+        draw.rectangle((xa, ya, xa + cw, ya + chh), outline=BATT, width=max(2, int(3 * s)))
     for j in range(cols):
         lab = f"{sw.overbuild[j]:.1f}"
         draw.text((x0 + (j + 0.5) * cw - tw(draw, lab, f_tick) / 2, y1 + int(4 * s)), lab, fill=TEXT2, font=f_tick)
@@ -518,12 +521,20 @@ def render_lcoe(preset: PresetSpec, sw: LCOESweep, width: int, height: int,
     panel(draw, (sx0, hh + pad, sx1, height - pad // 2), s)
     cards = [
         ("LOWEST LCOE (ANY SHARE)", usd(sw.meta["min_lcoe"]) + " /MWh", CYAN),
-        ("95%+ SWEET SPOT", usd(sw.meta["sweet_lcoe"]) + " /MWh", BATT),
-        ("SWEET SPOT SHARE", f"{sw.meta['sweet_share']:.1f} %", BATT),
-        ("SWEET OVERBUILD", f"{sw.meta['sweet_overbuild']:.1f} x", SOLAR),
-        ("SWEET STORAGE", f"{sw.meta['sweet_hours']:.0f} h", CHARGE),
-        ("MAX LCOE (CLIFF)", usd(hi) + " /MWh", FOSSIL),
     ]
+    if sw.sweet_spot is None:
+        cards.extend([
+            ("95% CLEAN TARGET", "Not reached", FOSSIL),
+            ("HIGHEST CLEAN SHARE", f"{sw.meta['max_clean_share']:.1f} %", SOLAR),
+        ])
+    else:
+        cards.extend([
+            ("95%+ SWEET SPOT", usd(sw.meta["sweet_lcoe"]) + " /MWh", BATT),
+            ("SWEET SPOT SHARE", f"{sw.meta['sweet_share']:.1f} %", BATT),
+            ("SWEET OVERBUILD", f"{sw.meta['sweet_overbuild']:.1f} x", SOLAR),
+            ("SWEET STORAGE", f"{sw.meta['sweet_hours']:.0f} h", CHARGE),
+        ])
+    cards.append(("MAX LCOE (CLIFF)", usd(hi) + " /MWh", FOSSIL))
     _cards(draw, cards, sx0, sx1, hh + pad + int(8 * s), height - pad // 2, s)
     return img
 
@@ -544,6 +555,10 @@ def render_preset_frame(preset_id: str, u: float | None = None, width: int = 960
                         **overrides: float | None) -> Image.Image:
     preset = PRESETS[preset_id]
     data = simulate_preset(preset_id, **overrides)
+    return _render_result(preset, data, u, width, height)
+
+
+def _render_result(preset: PresetSpec, data, u: float | None, width: int, height: int) -> Image.Image:
     if preset.view == "frequency":
         return render_frequency(preset, data, width, height, u)
     if preset.view == "lcoe":
@@ -552,6 +567,7 @@ def render_preset_frame(preset_id: str, u: float | None = None, width: int = 960
 
 
 def render_proof_sheet(out: str | Path, tile_w: int = 800, tile_h: int = 450) -> Path:
+    output = PngOutput(out)
     cols, rows = 3, 2
     title_h = int(tile_h * 0.12)
     sheet = Image.new("RGB", (cols * tile_w, title_h + rows * tile_h), BG)
@@ -567,31 +583,30 @@ def render_proof_sheet(out: str | Path, tile_w: int = 800, tile_h: int = 450) ->
         tile = render_preset_frame(pid, width=tile_w, height=tile_h)
         r, c = divmod(k, cols)
         sheet.paste(tile, (c * tile_w, title_h + r * tile_h))
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG", optimize=True)
-    return out
+    return output.save(sheet, optimize=True)
 
 
 def _save_gif(frames: list[Image.Image], out: str | Path, fps: int) -> Path:
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     pal = [f.convert("P", palette=Image.Palette.ADAPTIVE, colors=128) for f in frames]
-    pal[0].save(out, save_all=True, append_images=pal[1:], duration=int(1000 / fps), loop=0, optimize=True)
-    return out
+    return _gif.save(out, pal, fps)
 
 
 def render_demo_gif(out: str | Path, width: int = 480, height: int = 270, fps: int = 10,
                     frames_per_preset: int = 12) -> Path:
+    _gif.validate(frames_per_preset * len(PRESETS), fps)
     frames: list[Image.Image] = []
     for pid in PRESETS:
+        data = simulate_preset(pid)
         for k in range(frames_per_preset):
             u = k / max(frames_per_preset - 1, 1)
-            frames.append(render_preset_frame(pid, u=u, width=width, height=height))
+            frames.append(_render_result(PRESETS[pid], data, u, width, height))
     return _save_gif(frames, out, fps)
 
 
 def render_animation_gif(preset_id: str, out: str | Path, frames: int = 40, width: int = 960,
-                         height: int = 540, fps: int = 10) -> Path:
-    imgs = [render_preset_frame(preset_id, u=k / max(frames - 1, 1), width=width, height=height) for k in range(frames)]
+                         height: int = 540, fps: int = 10, **overrides: float | None) -> Path:
+    _gif.validate(frames, fps)
+    data = simulate_preset(preset_id, **overrides)
+    preset = PRESETS[preset_id]
+    imgs = [_render_result(preset, data, k / max(frames - 1, 1), width, height) for k in range(frames)]
     return _save_gif(imgs, out, fps)
